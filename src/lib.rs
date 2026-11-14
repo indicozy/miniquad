@@ -149,6 +149,22 @@ pub mod window {
         (d.screen_width as f32, d.screen_height as f32)
     }
 
+    /// Asks for swap interval `interval` (0: swap as soon as the frame is drawn, 1: wait for the next refresh) on the
+    /// window's surface, from its next frame on. Android only (EGL): elsewhere it does nothing and returns false.
+    /// The default is left as the driver has it when `conf.platform.swap_interval` is None.
+    pub fn set_swap_interval(interval: i32) -> bool {
+        #[cfg(target_os = "android")]
+        {
+            native::android::request_swap_interval(interval);
+            true
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = interval;
+            false
+        }
+    }
+
     /// The dpi scaling factor (window pixels to framebuffer pixels)
     /// NOTE: [High DPI Rendering](../conf/index.html#high-dpi-rendering)
     pub fn dpi_scale() -> f32 {

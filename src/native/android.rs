@@ -9,7 +9,7 @@ use crate::{
 use std::{
     cell::RefCell,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI32, Ordering},
         mpsc,
     },
     thread,
@@ -98,6 +98,16 @@ fn send_message(message: Message) {
 /// render thread when Android recreates the activity.
 pub static mut ACTIVITY: ndk_sys::jobject = std::ptr::null_mut();
 static mut VM: *mut ndk_sys::JavaVM = std::ptr::null_mut();
+
+/// The swap interval asked for (`conf.platform.swap_interval`, or [`request_swap_interval`]). `SWAP_UNSET` leaves the
+/// driver's default (1 on EGL) alone. It is applied to each window surface, since a new surface starts at the default.
+const SWAP_UNSET: i32 = i32::MIN;
+static SWAP_INTERVAL: AtomicI32 = AtomicI32::new(SWAP_UNSET);
+
+/// Asks for swap interval `interval` on the window's surface, at its next frame (see `apply_swap_interval`).
+pub fn request_swap_interval(interval: i32) {
+    SWAP_INTERVAL.store(interval, Ordering::Relaxed);
+}
 /// Whether the app is fullscreen, which a recreated activity reads on the UI
 /// thread when it takes over.
 static FULLSCREEN: AtomicBool = AtomicBool::new(false);
@@ -150,6 +160,8 @@ struct MainThreadState {
     surface: egl::EGLSurface,
     window: *mut ndk_sys::ANativeWindow,
     event_handler: Box<dyn EventHandler>,
+    /// The swap interval applied to the current surface (`SWAP_UNSET`: none yet).
+    swap_applied: i32,
     quit: bool,
     update_requested: bool,
     keymods: KeyMods,
@@ -193,6 +205,20 @@ impl MainThreadState {
         );
 
         assert!(res != 0);
+        self.swap_applied = SWAP_UNSET;
+        self.apply_swap_interval();
+    }
+
+    /// Sets the requested swap interval on the current surface, when it is not set there yet.
+    unsafe fn apply_swap_interval(&mut self) {
+        let want = SWAP_INTERVAL.load(Ordering::Relaxed);
+        if want == SWAP_UNSET || want == self.swap_applied || self.surface.is_null() {
+            return;
+        }
+        if (self.libegl.eglSwapInterval)(self.egl_display, want) == 0 {
+            eprintln!("eglSwapInterval({want}) failed");
+        }
+        self.swap_applied = want;
     }
 
     fn process_message(&mut self, msg: Message) {
@@ -287,6 +313,7 @@ impl MainThreadState {
             self.event_handler.draw();
 
             unsafe {
+                self.apply_swap_interval();
                 (self.libegl.eglSwapBuffers)(self.egl_display, self.surface);
             }
         }
@@ -491,6 +518,9 @@ where
         });
 
         let event_handler = f.0();
+        if let Some(interval) = conf.platform.swap_interval {
+            request_swap_interval(interval);
+        }
         let mut s = MainThreadState {
             libegl,
             egl_display,
@@ -499,6 +529,7 @@ where
             surface,
             window,
             event_handler,
+            swap_applied: SWAP_UNSET,
             quit: false,
             update_requested: true,
             keymods: KeyMods {
