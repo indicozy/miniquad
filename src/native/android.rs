@@ -546,6 +546,21 @@ where
             .map(|sleep| Duration::from_millis(sleep as u64));
 
         while !s.quit {
+            // Razdor: no surface means the activity is in the background (SurfaceDestroyed). Android
+            // kills an app that spins there ("excessive resource use"), so block on the one message
+            // queue (requests, lifecycle and surface messages all share it) and skip update()/frame(),
+            // which have nothing to draw to. The next message (a new surface, quit) wakes the loop.
+            if s.surface.is_null() {
+                match rx.recv() {
+                    Ok(msg) => s.process_message(msg),
+                    Err(_) => break,
+                }
+                while let Ok(msg) = rx.try_recv() {
+                    s.process_message(msg);
+                }
+                continue;
+            }
+
             let block_on_wait = conf.platform.blocking_event_loop && !s.update_requested;
 
             if block_on_wait {
