@@ -636,6 +636,20 @@ pub unsafe extern "C" fn Java_quad_1native_QuadNative_activityOnCreate(
     _: ndk_sys::jobject,
     activity: ndk_sys::jobject,
 ) {
+    // A panic that leaves this JNI callback aborts the app without a report.
+    // The panic hook has already reported it when it is caught here. A panic
+    // while starting the app leaves no game: the app closes instead of showing
+    // a frozen activity. One after a recreated activity took over leaves the
+    // running game alone.
+    let taken_over = std::cell::Cell::new(false);
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| activity_on_create(activity, &taken_over)));
+    if result.is_err() && !taken_over.get() {
+        std::process::exit(1);
+    }
+}
+
+unsafe fn activity_on_create(activity: ndk_sys::jobject, taken_over_out: &std::cell::Cell<bool>) {
     let env = attach_jni_env();
     let activity = (**env).NewGlobalRef.unwrap()(env, activity);
     // A recreated activity takes over the running app. Only a first activity,
@@ -645,6 +659,7 @@ pub unsafe extern "C" fn Java_quad_1native_QuadNative_activityOnCreate(
             .as_ref()
             .is_some_and(|tx| tx.send(Message::ActivityCreated { activity }).is_ok())
     });
+    taken_over_out.set(taken_over);
     if !taken_over {
         ACTIVITY = activity;
         quad_main();
@@ -726,7 +741,9 @@ extern "C" fn Java_quad_1native_QuadNative_surfaceOnTouch(
         1 => TouchPhase::Ended,
         2 => TouchPhase::Started,
         3 => TouchPhase::Cancelled,
-        x => panic!("Unsupported touch phase: {}", x),
+        // A panic here, inside a JNI callback, aborts the app: an action the
+        // Java side does not map is dropped instead.
+        _ => return,
     };
 
     send_message(Message::Touch {
