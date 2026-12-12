@@ -88,9 +88,14 @@ thread_local! {
 }
 
 fn send_message(message: Message) {
+    // This runs inside `extern "C"` JNI callbacks, where a panic aborts the
+    // app. No sender, or a send that fails because the game thread has ended
+    // (its receiver is dropped), drops the message: the game thread's own
+    // panic is already reported.
     MESSAGES_TX.with(|tx| {
-        let mut tx = tx.borrow_mut();
-        tx.as_mut().unwrap().send(message).unwrap();
+        if let Some(tx) = tx.borrow().as_ref() {
+            let _ = tx.send(message);
+        }
     })
 }
 
